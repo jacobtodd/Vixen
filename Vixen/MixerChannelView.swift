@@ -34,13 +34,15 @@ struct MixerChannelView: View {
                 .multilineTextAlignment(.center)
                 .frame(width: 72)
 
-            // Diagnostic overlay (small grey text)
+            // Diagnostic overlay
             if let diag = tapDiag {
                 Text(diag)
-                    .font(.system(size: 8, design: .monospaced))
+                    .font(.system(size: 9, design: .monospaced))
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .frame(width: 72)
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(width: 84, alignment: .leading)
             }
 
             // Tap error badge — hover for full message, click to copy
@@ -80,7 +82,7 @@ struct MixerChannelView: View {
         }
         .padding(.vertical, 16)
         .padding(.horizontal, 8)
-        .frame(width: 88)
+        .frame(width: 100)
         .background {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(isSystem

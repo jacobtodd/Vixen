@@ -12,8 +12,8 @@ struct AudioProcess: Identifiable {
     let icon: NSImage?
     var volume: Float   // 0.0 – 1.0, UI model value
     var isMuted: Bool
-    var tapError: String?         // Non-nil when the audio tap failed to start
-    var tapDiag:  String? = nil  // Live IO proc stats for debugging
+    var tapError: String?
+    var tapDiag:  String? = nil
 }
 
 @MainActor
@@ -36,11 +36,19 @@ final class AudioManager: ObservableObject {
         // Microphone alone is not sufficient.
         Task { @MainActor [weak self] in
             guard let self else { return }
+
+            // Microphone permission — required for AVAudioEngine.inputNode even
+            // when using a custom aggregate device (not the physical mic).
+            if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
+                await AVCaptureDevice.requestAccess(for: .audio)
+            }
+
+            // Screen Recording permission — required for CATapDescription process taps.
             if !CGPreflightScreenCaptureAccess() {
                 CGRequestScreenCaptureAccess()
-                // Give the user a moment to respond, then continue.
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
             }
+
             self.processes = self.fetchAudioProcesses()
             self.startPolling()
         }
@@ -106,10 +114,10 @@ final class AudioManager: ObservableObject {
                     self.taps.removeValue(forKey: id)
                 }
 
-                // Preserve user-adjusted volumes; refresh diagnostic info.
+                // Preserve user-adjusted volumes; use fresh tapDiag from makeProcess.
                 self.processes = fresh.map { new in
                     if var existing = self.processes.first(where: { $0.id == new.id }) {
-                        existing.tapDiag = self.taps[new.id]?.diagnosticInfo
+                        existing.tapDiag = new.tapDiag
                         return existing
                     }
                     return new
@@ -192,9 +200,25 @@ final class AudioManager: ObservableObject {
         let name = app?.localizedName ?? kernelProcessName(pid) ?? "PID \(pid)"
         let icon = app?.icon ?? iconForName(name)
 
-        // Create a tap for this process if we don't have one yet.
+        // Check if this process is actively producing audio output.
+        var isRunningOutput = UInt32(0)
+        var runningAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioProcessPropertyIsRunningOutput,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var runningSize = UInt32(MemoryLayout<UInt32>.size)
+        AudioObjectGetPropertyData(objectID, &runningAddr, 0, nil, &runningSize, &isRunningOutput)
+
+        // Only tap:
+        //   - real GUI apps (app != nil), OR
+        //   - named subprocesses that resolve to a known parent app
+        //     (e.g. "Google Chrome Helper (Renderer)" → Google Chrome)
+        // This prevents accidentally tapping nameless system audio daemons
+        // (coreaudiod, audiomxerd, etc.) which would mute all system audio.
+        let isTappable = app != nil || iconForName(name) != nil
         var tapError: String? = nil
-        if taps[objectID] == nil {
+        if isRunningOutput != 0 && isTappable && taps[objectID] == nil {
             do {
                 taps[objectID] = try ProcessAudioTap(processObjectID: objectID, name: name)
             } catch {
@@ -203,6 +227,10 @@ final class AudioManager: ObservableObject {
             }
         }
 
+        // Build the tapDiag with isRunningOutput so we can see it in the UI.
+        let runningDiag = "running:\(isRunningOutput)"
+        let tapDiag = taps[objectID].map { "\($0.diagInfo)\n\(runningDiag)" } ?? runningDiag
+
         return AudioProcess(
             id: objectID,
             pid: pid,
@@ -210,7 +238,8 @@ final class AudioManager: ObservableObject {
             icon: icon,
             volume: 1.0,
             isMuted: false,
-            tapError: tapError
+            tapError: tapError,
+            tapDiag: tapDiag
         )
     }
 
